@@ -60,8 +60,21 @@ export class FloorPlan {
    * 하지만 "폰을 이쪽으로 돌리세요" 같은 **절대 방향 안내**는 이게 있어야 한다.
    */
   get northOffset() {
+    if (Number.isFinite(this._northOffset)) return ((this._northOffset % 360) + 360) % 360;
     const v = this.plan.northOffset;
     return Number.isFinite(v) ? ((v % 360) + 360) % 360 : null;
+  }
+
+  /**
+   * 걸어서 알아낸 보정값을 넣는다 (`mobile/src/calibrate.js`).
+   *
+   * 이게 없어서 **나침반이 판단 계층에서 통째로 죽어 있었다.** 안내 화면은 걸으며
+   * 보정을 알아내 경로 안내기(`RouteFollower`)에만 넣었는데, 후보를 감점하는 쪽은
+   * 도면을 본다. 도면에는 값이 없으니 `observeHeading` 이 매번 그냥 돌아갔다 —
+   * 방위를 재고 있으면서 아무 데도 쓰지 않은 셈이다.
+   */
+  setNorthOffset(deg) {
+    this._northOffset = Number.isFinite(deg) ? ((deg % 360) + 360) % 360 : null;
   }
 
   /** 실제 나침반 기준 방위. northOffset 을 모르면 null — 모르면 안내하지 않는다. */
@@ -166,12 +179,21 @@ export function validatePlan(plan) {
 }
 
 /**
- * 출구에 도달할 수 없는 노드를 찾는다 (위험 없는 평상시 기준).
+ * 출구에 도달할 수 없는 노드를 찾는다.
  * 도면을 잘못 그려 통로가 끊긴 곳을 편집기에서 미리 잡아내기 위한 점검이다.
+ *
+ * **엘리베이터 구간은 빼고 따진다.** 경로탐색은 화재 모드에서 언제나 엘리베이터를
+ * 제외하므로(pathfinding.js 의 buildGraph), 엘리베이터로만 닿는 방은 실제 대피
+ * 상황에서 갈 곳이 없다. 그걸 세면서 "이어져 있다"고 하면, 정작 안내가 필요한
+ * 순간에 경로가 없는 방을 도면 검증이 통과시킨 셈이 된다.
+ *
+ * 엘리베이터 노드 자신은 결과에서 뺀다 — 화재 시 거기서 출발할 일이 없고
+ * (앱의 시작 위치 목록도 제외한다), 매번 경고로 뜨면 진짜 문제가 묻힌다.
  */
 export function findUnreachableNodes(floorPlan) {
   const adj = new Map(floorPlan.nodes.map(n => [n.id, []]));
   for (const e of floorPlan.edges) {
+    if (e.elevator) continue;
     adj.get(e.a)?.push(e.b);
     adj.get(e.b)?.push(e.a);
   }
@@ -183,5 +205,7 @@ export function findUnreachableNodes(floorPlan) {
       if (!seen.has(next)) { seen.add(next); queue.push(next); }
     }
   }
-  return floorPlan.nodes.filter(n => !seen.has(n.id)).map(n => n.id);
+  return floorPlan.nodes
+    .filter(n => n.type !== 'elevator' && !seen.has(n.id))
+    .map(n => n.id);
 }

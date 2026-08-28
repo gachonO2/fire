@@ -28,6 +28,7 @@ const BASE = new URLSearchParams(location.search).get('api') || '';
 
 const CACHE_KEY = 'fireguide:hazards';
 const PLAN_CACHE_KEY = 'fireguide:plan';
+const IMAGE_CACHE_KEY = 'fireguide:planImage';
 
 export class Api {
   /** @param {{code?: string}} opts code를 주면 보호자 스코프로 스트림을 구독한다 */
@@ -38,14 +39,18 @@ export class Api {
     this.storage = '연결 중…';
     this.listeners = {
       hazards: [], sos: [], positions: [], metrics: [],
-      alerts: [], sensors: [], plan: [], status: [],
+      alerts: [], sensors: [], plan: [], status: [], beaconMap: [],
     };
     this._es = null;
 
     // 통신이 끊겨도 안내를 이어가려면 도면이 손에 있어야 한다.
     // 마지막으로 받은 도면 → 없으면 빈 도면. 예제 건물로 채우지 않는다.
-    this.floorPlan = new FloorPlan(this._loadPlanCache() || EMPTY_PLAN);
+    //
+    // backgroundImage 를 **먼저** 비운다. _loadPlanCache 가 캐시된 이미지를 여기에
+    // 되살리는데, 그 뒤에 null 을 넣으면 방금 되살린 것을 도로 지운다 —
+    // 그래서 오프라인에서 도면 사진이 한 번도 안 보였다.
     this.backgroundImage = null;
+    this.floorPlan = new FloorPlan(this._loadPlanCache() || EMPTY_PLAN);
   }
 
   /** 안내에 쓸 수 있는 도면이 있는가 (출구가 하나라도 있어야 한다) */
@@ -67,17 +72,50 @@ export class Api {
     const changed = JSON.stringify(this.floorPlan.toJSON()) !== JSON.stringify(plan);
     this.floorPlan = new FloorPlan(plan);
     this._savePlanCache(plan);
-    if (changed) this._loadPlanImage(plan.id);
+    // 도면이 **바뀌었을 때만** 받으면, 새로고침 때는 도면이 그대로이므로
+    // 영영 안 받아온다. 캐시가 비어 있으면(용량 초과로 저장이 실패했거나
+    // 다른 브라우저면) 사진 없는 지도가 뜬다 — 벽도 방도 안 보이는 지도다.
+    if (changed || !this.backgroundImage) this._loadPlanImage(plan.id);
     return changed;
   }
 
+  /**
+   * 원본 도면 사진을 받지 않는다.
+   *
+   * 관제는 글씨·배경을 지운 정리본(`/api/plans/:id/floor`, 198KB PNG)을 쓴다.
+   * 그런데도 원본(847KB base64 데이터 URI)을 매번 받아 JSON 으로 파싱하고
+   * base64 를 디코딩하고 localStorage 에 쓰고 있었다 — 화면에 한 번도 안
+   * 쓰이는 값에 그 일을 다 했다.
+   */
+  skipPlanImage = false;
+
+  /**
+   * 도면 이미지는 **어느 도면의 것인지와 함께** 저장한다.
+   *
+   * 예전에는 이미지만 한 칸에 넣어 뒀다. 그래서 관제가 다른 건물로 바꿨는데 그
+   * 건물의 이미지를 못 받아오면, 다음에 켤 때 새 도면의 그래프 밑에 **이전 건물의
+   * 평면도 사진**이 깔렸다. 지도를 보는 사람(안전요원·보호자)은 그게 다른 건물인
+   * 줄 모른다.
+   */
   async _loadPlanImage(planId) {
+    // 사진을 건너뛰더라도 **`plan` 은 반드시 쏜다.**
+    //
+    // 이 함수가 도면 갱신의 마지막 단계라 화면들이 여기서 나오는 `plan` 을
+    // 기다린다. 일찍 돌아가면 사진만 안 받는 게 아니라 도면 자체가 화면에
+    // 도착하지 않는다 — 지도는 뜨는데 벽도 방도 안 그려지고 위험 구역도
+    // 안 들어온다.
+    if (this.skipPlanImage) {
+      this._emit('plan', this.floorPlan.toJSON());
+      return;
+    }
     try {
       const { dataUri } = await this._fetch(`/api/plans/${encodeURIComponent(planId)}/image`);
       this.backgroundImage = dataUri;
-      try { localStorage.setItem('fireguide:planImage', dataUri); } catch (_) {}
+      try { localStorage.setItem(IMAGE_CACHE_KEY, JSON.stringify({ planId, dataUri })); } catch (_) {}
     } catch (_) {
-      this.backgroundImage = null; // 등록된 도면 이미지 없음
+      // 등록된 도면 이미지 없음 — 남아 있던 이전 건물 사진도 함께 버린다
+      this.backgroundImage = null;
+      try { localStorage.removeItem(IMAGE_CACHE_KEY); } catch (_) {}
     }
     this._emit('plan', this.floorPlan.toJSON());
   }
@@ -109,7 +147,7 @@ export class Api {
     const es = new EventSource(url);
     this._es = es;
 
-    for (const topic of ['hazards', 'sos', 'positions', 'metrics', 'alerts', 'sensors', 'plan']) {
+    for (const topic of ['hazards', 'sos', 'positions', 'metrics', 'alerts', 'sensors', 'plan', 'beaconMap']) {
       es.addEventListener(topic, e => {
         const data = JSON.parse(e.data);
         if (topic === 'hazards') {
@@ -136,6 +174,9 @@ export class Api {
   }
 
   on(topic, cb) {
+    // 목록에 없는 주제로 구독해도 화면이 죽지 않게 한다. 새 주제를 추가하면서
+    // 여기 넣는 것을 빠뜨렸다가 관제가 통째로 멈춘 적이 있다.
+    if (!this.listeners[topic]) this.listeners[topic] = [];
     this.listeners[topic].push(cb);
     if (topic === 'hazards' && Object.keys(this.hazards).length) {
       queueMicrotask(() => cb(this.hazards));
@@ -146,7 +187,10 @@ export class Api {
   }
 
   _emit(topic, data) {
-    this.listeners[topic].forEach(cb => cb(data));
+    for (const cb of this.listeners[topic] || []) {
+      // 구독자 하나가 던져도 나머지는 받아야 한다
+      try { cb(data); } catch (e) { console.warn(`[api] ${topic} 처리 실패`, e); }
+    }
   }
 
   // ---------------------------------------------------------------- 경로
@@ -163,7 +207,16 @@ export class Api {
       });
       this._setOnline(true);
       return { ...res, offline: false };
-    } catch (_) {
+    } catch (err) {
+      // 서버가 **4xx로 거절했다면 그건 판단이지 장애가 아니다.**
+      // "등록된 도면이 없습니다"(404)·"알 수 없는 시작 노드"(400)는 손에 든 캐시
+      // 도면이 지금 건물과 다르다는 뜻이다. 그걸 무시하고 로컬 계산으로 넘어가면
+      // 앱이 **다른 건물의 복도를 안내한다** — 이 앱에서 제일 위험한 실패다.
+      // 5xx(서버 고장)와 통신 두절만 캐시 도면으로 이어간다.
+      if (err.status >= 400 && err.status < 500) {
+        this._setOnline(true);
+        return { route: null, ms: 0, offline: false, reason: err.message };
+      }
       this._setOnline(false);
       const t0 = performance.now();
       const local = routeToNearestExit(this.floorPlan, from, this.hazards);
@@ -183,8 +236,10 @@ export class Api {
   }
 
   // ------------------------------------------------------------ 관제 쓰기
-  setHazard(edgeId, type) {
-    return this._fetch(`/api/hazards/${edgeId}`, { method: 'PUT', body: JSON.stringify({ type }) });
+  setHazard(edgeId, type, extra = {}) {
+    return this._fetch(`/api/hazards/${edgeId}`, {
+      method: 'PUT', body: JSON.stringify({ type, ...extra }),
+    });
   }
 
   clearHazard(edgeId) {
@@ -284,17 +339,59 @@ export class Api {
     } catch (_) { /* 위치 보고 실패는 안내를 막지 않는다 */ }
   }
 
+  /** 관제 시나리오용 위치 쓰기 — 실패를 호출자에게 알려 화면에 표시한다. */
+  setPosition(userId, payload) {
+    return this._fetch(`/api/positions/${encodeURIComponent(userId)}`, {
+      method: 'PUT', body: JSON.stringify(payload),
+    });
+  }
+
+  removePosition(userId) {
+    return this._fetch(`/api/positions/${encodeURIComponent(userId)}`, { method: 'DELETE' });
+  }
+
+  clearPositions() {
+    return this._fetch('/api/positions', { method: 'DELETE' });
+  }
+
+  armPhotoScenario() {
+    return this._fetch('/api/demo/photo-scenario/arm', { method: 'POST' });
+  }
+
+  startPhotoScenarioTimeline() {
+    return this._fetch('/api/demo/photo-scenario/start', { method: 'POST' });
+  }
+
+  getPhotoScenarioTimeline() {
+    return this._fetch('/api/demo/photo-scenario');
+  }
+
+  /** 네이티브 앱의 가상 비콘 출발점을 시나리오 위치에 맞춘다. */
+  setDemoStand(nodeId) {
+    return this._fetch('/api/demo/stand', {
+      method: 'PUT', body: JSON.stringify({ nodeId }),
+    });
+  }
+
   _queueRetry(fn, delay = 5000) {
     setTimeout(() => fn().catch(() => this._queueRetry(fn, Math.min(delay * 2, 60000))), delay);
   }
 
   // ---------------------------------------------------------------- 내부
+  /**
+   * 던지는 오류에 `status` 를 붙인다 — **서버가 답을 했는지** 구분하기 위해서다.
+   * status 가 없으면 서버에 닿지 못한 것(오프라인), 있으면 서버가 판단해서 거절한 것이다.
+   * 이 둘을 뭉뚱그리면 "도면이 없다"는 서버의 답을 통신 장애로 착각한다.
+   */
   async _fetch(pathname, opts = {}) {
     const res = await fetch(BASE + pathname, {
       headers: { 'Content-Type': 'application/json' },
       ...opts,
     });
-    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+    if (!res.ok) {
+      const body = await res.json().catch(() => ({}));
+      throw Object.assign(new Error(body.error || res.statusText), { status: res.status });
+    }
     return res.json();
   }
 
@@ -308,11 +405,21 @@ export class Api {
   }
 
   _loadPlanCache() {
+    let plan = null;
+    try { plan = JSON.parse(localStorage.getItem(PLAN_CACHE_KEY)); } catch (_) {}
+
+    // 이미지는 **따로** 읽는다. 같이 읽으면 이미지 쪽이 깨졌을 때 도면까지 버려진다 —
+    // 예전 판이 남긴 날 문자열이 그런 경우다. 도면은 통신이 끊겼을 때 안내를
+    // 이어가는 마지막 수단이라, 배경 그림 때문에 잃어서는 안 된다.
+    this.backgroundImage = null;
     try {
-      const plan = JSON.parse(localStorage.getItem(PLAN_CACHE_KEY));
-      this.backgroundImage = localStorage.getItem('fireguide:planImage') || null;
-      return plan;
-    } catch (_) { return null; }
+      // 같은 도면의 것일 때만 되살린다 — 아니면 남의 건물 평면도가 깔린다
+      const cached = JSON.parse(localStorage.getItem(IMAGE_CACHE_KEY) || 'null');
+      if (cached?.planId && cached.planId === plan?.id) this.backgroundImage = cached.dataUri;
+    } catch (_) {
+      localStorage.removeItem(IMAGE_CACHE_KEY); // 옛 형식 — 다음 접속 때 다시 받는다
+    }
+    return plan;
   }
 
   _savePlanCache(plan) {

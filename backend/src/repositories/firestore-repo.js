@@ -213,6 +213,22 @@ export class FirestoreRepo {
     await this.db.collection('positions').doc(userId).set({ ...payload, ts: Date.now() });
   }
 
+  /** 위치를 지운다 — 메모리 저장소와 같은 규칙 (`memory-repo.js` 참고) */
+  async removePosition(userId = null, { olderThanMs = null } = {}) {
+    if (userId) {
+      await this.db.collection('positions').doc(userId).delete();
+      return 1;
+    }
+    const snap = await this.db.collection('positions').get();
+    const cut = olderThanMs === null ? null : Date.now() - olderThanMs;
+    let n = 0;
+    for (const doc of snap.docs) {
+      const ts = doc.data()?.ts ?? 0;
+      if (cut === null || ts < cut) { await doc.ref.delete(); n++; }
+    }
+    return n;
+  }
+
   // ---------------------------------------------------------------- metrics
   async getMetrics() {
     const snap = await this.db.collection('metrics').orderBy('ts', 'desc').limit(50).get();
@@ -237,6 +253,15 @@ export class FirestoreRepo {
     return snap.empty ? null : snap.docs[0].data();
   }
 
+  /** 이미 쓰이고 있지 않은 코드를 뽑는다 — 겹치면 보호자가 남의 대피 상황을 본다. */
+  async _freshCode() {
+    for (let i = 0; i < 20; i++) {
+      const code = generateCode();
+      if (!(await this.getGuardianByCode(code))) return code;
+    }
+    return generateCode(8); // 여기까지 왔으면 자릿수를 늘린다
+  }
+
   /** 같은 사용자가 다시 등록하면 코드는 유지하고 이름·연락처만 갱신한다. */
   async setGuardian(userId, { name, contact }) {
     const existing = await this.getGuardian(userId);
@@ -244,7 +269,7 @@ export class FirestoreRepo {
       userId,
       name,
       contact,
-      code: existing?.code || generateCode(),
+      code: existing?.code || (await this._freshCode()),
       createdAt: existing?.createdAt || Date.now(),
       updatedAt: Date.now(),
     };
