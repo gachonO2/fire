@@ -39,7 +39,9 @@ const HOLD_MS = 350;
 const FRAME_WIDTH_RATIO = 0.86;
 const FRAME_ASPECT = 4 / 3;
 
-export default function CaptureScreen({ onCaptured, onSimulateFire, shotCount = 0, serverOnline = false }) {
+export default function CaptureScreen({
+  onCaptured, onSimulateFire, shotCount = 0, serverOnline = false, alarmMonitor,
+}) {
   const [permission, requestPermission] = useCameraPermissions();
   const [aligned, setAligned] = useState(false);
   const [hint, setHint] = useState('도면을 틀 안에 맞춰주세요');
@@ -178,6 +180,7 @@ export default function CaptureScreen({ onCaptured, onSimulateFire, shotCount = 
         <Text style={styles.permBody}>
           건물의 피난안내도를 찍어 대피 경로를 만듭니다.
         </Text>
+        <AlarmMonitorStatus monitor={alarmMonitor} compact />
         <Pressable style={styles.primaryBtn} onPress={requestPermission}
                    accessibilityRole="button" accessibilityLabel="카메라 권한 허용">
           <Text style={styles.primaryBtnText}>권한 허용</Text>
@@ -237,6 +240,8 @@ export default function CaptureScreen({ onCaptured, onSimulateFire, shotCount = 
       </View>
 
       <View style={styles.footer}>
+        <AlarmMonitorStatus monitor={alarmMonitor} />
+
         {/* 서버 상태를 조용히 보여준다. 끊겼다는 걸 화재 때 알면 늦다. */}
         <Text style={styles.conn} accessibilityLabel={serverOnline ? '서버 연결됨' : '서버 연결 끊김. 촬영은 가능하지만 대피 안내는 쓸 수 없습니다'}>
           {serverOnline ? '● 서버 연결됨' : '○ 서버 연결 안 됨 — 촬영만 가능'}
@@ -278,6 +283,22 @@ export default function CaptureScreen({ onCaptured, onSimulateFire, shotCount = 
 
 const Center = ({ children }) => <View style={styles.center}>{children}</View>;
 
+function AlarmMonitorStatus({ monitor, compact = false }) {
+  const active = ['listening', 'calibrating', 'starting'].includes(monitor?.state);
+  const detail = Number.isFinite(monitor?.dbfs)
+    ? `현재 ${monitor.dbfs} dBFS · 감지 기준 ${monitor.thresholdDbfs} dBFS`
+    : '큰 소리와 반복 경보 패턴을 함께 확인합니다';
+  return (
+    <View style={[styles.monitor, compact && styles.monitorCompact]}
+          accessibilityLiveRegion="polite">
+      <Text style={[styles.monitorTitle, active && styles.monitorActive]}>
+        {active ? '●' : '○'} {monitor?.label || '화재경보기 감시 준비 중'}
+      </Text>
+      <Text style={styles.monitorDetail}>{detail}</Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#000' },
   center: {
@@ -298,6 +319,15 @@ const styles = StyleSheet.create({
   },
   hintOk: { color: '#052e16', backgroundColor: theme.ok, fontWeight: '700' },
   footer: { position: 'absolute', bottom: 40, left: 0, right: 0, alignItems: 'center', gap: 14 },
+  monitor: {
+    minWidth: '80%', paddingVertical: 9, paddingHorizontal: 14,
+    backgroundColor: 'rgba(3,7,18,0.78)', borderWidth: 1,
+    borderColor: 'rgba(52,211,153,0.42)', borderRadius: 12, alignItems: 'center',
+  },
+  monitorCompact: { minWidth: '100%', marginVertical: 8 },
+  monitorTitle: { color: theme.textDim, fontSize: 12, fontWeight: '700' },
+  monitorActive: { color: theme.ok },
+  monitorDetail: { color: 'rgba(255,255,255,0.58)', fontSize: 11, marginTop: 3 },
   count: { color: '#d1d5db', fontSize: 13 },
   conn: { color: 'rgba(255,255,255,0.5)', fontSize: 12 },
   shutter: {

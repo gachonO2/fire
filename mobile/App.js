@@ -43,6 +43,7 @@ import { resolveServerUrl } from './src/serverUrl';
 import { initAudio } from './src/sound';
 import { initAnnounce, say } from './src/announce';
 import { theme } from './src/theme';
+import { useFireAlarmMonitor } from './src/useFireAlarmMonitor';
 
 /**
  * 서버 주소는 **Expo 개발 서버가 떠 있는 곳**에서 알아낸다 (`src/serverUrl.js`).
@@ -81,6 +82,25 @@ export default function App() {
   const server = useRef(null);
   const lastStartId = useRef(null);   // 다음에 맨 앞으로 올릴 장소
 
+  const onAcousticAlarm = useCallback(result => {
+    setFireEvent({
+      id: `acoustic-${Date.now()}`,
+      location: '휴대전화 주변 화재경보기',
+      source: 'acoustic',
+      reason: result.reason,
+      peakDbfs: Math.round(result.peakDbfs ?? result.dbfs),
+      thresholdDbfs: Math.round(result.thresholdDbfs),
+      detectedAt: new Date().toISOString(),
+    });
+    // 촬영·검토·등록 중 무엇을 하고 있었든 경보 화면이 가장 먼저 보인다.
+    setPhase(p => ([PHASE.ALARM, PHASE.GUIDE].includes(p) ? p : PHASE.ALARM));
+  }, []);
+
+  const alarmMonitor = useFireAlarmMonitor({
+    enabled: [PHASE.CAPTURE, PHASE.REVIEW, PHASE.SUBMIT].includes(phase),
+    onDetected: onAcousticAlarm,
+  });
+
   useEffect(() => {
     initAudio();
     // VoiceOver 켜짐 여부를 추적한다. 꺼져 있으면 우리가 직접 말해야 한다 —
@@ -88,6 +108,7 @@ export default function App() {
     const cleanupAnnounce = initAnnounce();
 
     api.onStatus = setOnline;
+
     // 도면을 미리 받아둔다. 화재가 난 뒤에 받으려 하면 그때 망이 죽어 있을 수 있다.
     api.getMap().then(m => m && setPlan(m));
 
@@ -195,6 +216,7 @@ export default function App() {
         <CaptureScreen
           shotCount={shots.length}
           serverOnline={online}
+          alarmMonitor={alarmMonitor}
           onCaptured={shot => { setPending(shot); setPhase(PHASE.REVIEW); }}
           onSimulateFire={simulateFire}
         />

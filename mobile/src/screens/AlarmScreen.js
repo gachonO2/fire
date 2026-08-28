@@ -95,6 +95,11 @@ export default function AlarmScreen({ event, onAcknowledge }) {
         {event?.celsius != null && (
           <Text style={styles.temp}>{Math.round(event.celsius)}°C 감지</Text>
         )}
+        {event?.source === 'acoustic' && (
+          <Text style={styles.temp}>
+            반복 경보음 · 최대 {event.peakDbfs} dBFS 감지
+          </Text>
+        )}
       </View>
 
       {/* 시각장애인은 버튼 위치를 찾을 수 없다. 화면 전체가 버튼이고,
